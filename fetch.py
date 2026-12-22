@@ -20,13 +20,33 @@ def get_json(url, referer="https://quote.eastmoney.com/", retries=3):
             last = e; time.sleep(1.5 * (i + 1))
     raise RuntimeError(f"{type(last).__name__}: {last}")
 
+# push2 主机 502 拦境外 IP（VM 与 Actions 均实测），编号主机不拦，轮换尝试并记住可用主机
+CLIST_HOSTS = ["82.push2.eastmoney.com", "48.push2.eastmoney.com", "17.push2.eastmoney.com",
+               "29.push2.eastmoney.com", "79.push2.eastmoney.com", "91.push2.eastmoney.com",
+               "push2his.eastmoney.com", "push2delay.eastmoney.com", "push2.eastmoney.com"]
+_clist_host = [CLIST_HOSTS[0]]
+
+def clist_get(q):
+    hosts = [_clist_host[0]] + [h for h in CLIST_HOSTS if h != _clist_host[0]]
+    last = None
+    for h in hosts:
+        try:
+            d = get_json(f"https://{h}/api/qt/clist/get?{q}", retries=1)
+            if (d or {}).get("data") is not None:
+                _clist_host[0] = h
+                return d
+            last = RuntimeError(f"{h} rc={(d or {}).get('rc')} data=null")
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"clist all hosts failed: {last}")
+
 def clist(fs, fields, pz=600):
     """东财 clist 分页拉全量。"""
     out, pn = [], 1
     while True:
         q = urllib.parse.urlencode({"pn": pn, "pz": pz, "po": 1, "np": 1, "fltt": 2, "invt": 2,
                                     "fid": "f3", "fs": fs, "fields": fields, "ut": EM_UT})
-        d = get_json(f"https://push2.eastmoney.com/api/qt/clist/get?{q}")
+        d = clist_get(q)
         data = (d or {}).get("data") or {}
         diff = data.get("diff") or []
         if isinstance(diff, dict): diff = list(diff.values())
@@ -51,8 +71,10 @@ def fetch_sectors():
         except Exception as e:
             b["members"] = []; b["members_error"] = str(e)
         return b
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=24) as ex:
         boards = list(ex.map(members, boards))
+    if not boards or sum(len(b["members"]) for b in boards) == 0:
+        raise RuntimeError(f"sectors empty: boards={len(boards)} members=0")
     return boards
 
 def datacenter(report, date, page_size=500):
@@ -74,31 +96,67 @@ def fetch_lhb(date):
             "buy_seats": datacenter("RPT_BILLBOARD_DAILYDETAILSBUY", date),
             "sell_seats": datacenter("RPT_BILLBOARD_DAILYDETAILSSELL", date)}
 
-def fetch_pools(date_compact):
+def fetch_pools_em(date_compact):
     out = {}
     for kind, key in (("ZT", "limit_up"), ("ZB", "broken")):
         q = urllib.parse.urlencode({"ut": EM_UT, "dpt": "wz.ztzt", "Pageindex": 0,
             "pagesize": 10000, "sort": "fbt:asc", "date": date_compact})
-        d = get_json(f"https://push2ex.eastmoney.com/getTopic{kind}Pool?{q}")
+        d = get_json(f"https://push2ex.eastmoney.com/getTopic{kind}Pool?{q}", retries=1)
         data = (d or {}).get("data") or {}
         out[key] = data.get("pool") or []
         out[key + "_qdate"] = data.get("qdate")
     if not out["limit_up"]:
-        raise RuntimeError(f"limit_up pool empty (rc={(d or {}).get('rc')}), 接口可能被拦或非交易日")
+        raise RuntimeError(f"EM limit_up pool empty (rc={(d or {}).get('rc')})")
+    out["source"] = "eastmoney push2ex"
     return out
+
+def fetch_pools_ths(date_compact):
+    """同花顺涨停池（无炸板池，broken 留空并标注）。"""
+    rows, page = [], 1
+    while True:
+        q = urllib.parse.urlencode({"page": page, "limit": 200,
+            "field": "199112,10,9001,330323,330324,330325,9002,330329,133971,133970,1968584,3475914,9003,9004",
+            "filter": "HS,GEM2STAR", "order_field": "330324", "order_type": 0, "date": date_compact})
+        d = get_json(f"https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?{q}",
+                     referer="https://data.10jqka.com.cn/", retries=2)
+        data = (d or {}).get("data") or {}
+        info = data.get("info") or []
+        for r in info:
+            r.pop("time_preview", None)
+        rows += info
+        total = ((data.get("page") or {}).get("total")) or 0
+        if len(rows) >= total or not info:
+            break
+        page += 1
+    if not rows:
+        raise RuntimeError("THS limit_up pool empty")
+    return {"limit_up": rows, "broken": [], "broken_note": "THS 无炸板池接口",
+            "limit_up_qdate": date_compact, "source": "ths dataapi limit_up_pool"}
+
+def fetch_pools(date_compact):
+    try:
+        return fetch_pools_em(date_compact)
+    except Exception as e1:
+        try:
+            return fetch_pools_ths(date_compact)
+        except Exception as e2:
+            raise RuntimeError(f"EM: {e1}; THS: {e2}")
 
 def main():
     now = datetime.now(CST)
     date = sys.argv[1] if len(sys.argv) > 1 else now.strftime("%Y-%m-%d")
     outdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", date)
     os.makedirs(outdir, exist_ok=True)
-    meta = {"date": date, "fetched_at": now.isoformat(), "source": "eastmoney public APIs", "items": {}}
+    meta = {"date": date, "fetched_at": now.isoformat(),
+            "source": "eastmoney numbered push2/datacenter + ths limit_up fallback", "items": {}}
     jobs = [("sectors", fetch_sectors, lambda v: {"boards": len(v),
-                "members_total": sum(len(b["members"]) for b in v)}),
+                "members_total": sum(len(b["members"]) for b in v),
+                "boards_with_members": sum(1 for b in v if b["members"]),
+                "host": _clist_host[0]}),
             ("lhb", lambda: fetch_lhb(date), lambda v: {k: len(x) for k, x in v.items()}),
             ("pools", lambda: fetch_pools(date.replace("-", "")),
                 lambda v: {"limit_up": len(v["limit_up"]), "broken": len(v["broken"]),
-                           "qdate": v.get("limit_up_qdate")})]
+                           "qdate": v.get("limit_up_qdate"), "source": v.get("source")})]
     ok = 0
     for name, fn, stat in jobs:
         try:
