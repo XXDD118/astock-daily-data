@@ -1,21 +1,24 @@
 {
  "date": "2026-12-22",
- "fetched_at": "2026-12-22T16:31:48.685175+08:00",
- "source": "eastmoney public APIs",
+ "fetched_at": "2026-12-22T16:45:04.185564+08:00",
+ "source": "eastmoney numbered push2/datacenter + ths limit_up fallback",
  "items": {
   "sectors": {
    "ok": false,
-   "error": "HTTPError: HTTP Error 502: Bad Gateway"
+   "error": "clist all hosts failed: HTTPError: HTTP Error 502: Bad Gateway"
   },
   "lhb": {
    "ok": true,
-   "stocks": 40,
-   "buy_seats": 199,
-   "sell_seats": 200
+   "stocks": 46,
+   "buy_seats": 228,
+   "sell_seats": 229
   },
   "pools": {
-   "ok": false,
-   "error": "limit_up pool empty (rc=205), 接口可能被拦或非交易日"
+   "ok": true,
+   "limit_up": 31,
+   "broken": 0,
+   "qdate": "20261222",
+   "source": "ths dataapi limit_up_pool"
   }
  }
 }
