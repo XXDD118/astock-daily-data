@@ -1,0 +1,24 @@
+{
+ "date": "2026-12-25",
+ "fetched_at": "2026-12-25T23:39:37.622613+08:00",
+ "source": "eastmoney numbered push2/datacenter + ths limit_up fallback",
+ "items": {
+  "sectors": {
+   "ok": false,
+   "error": "clist all hosts failed: HTTPError: HTTP Error 502: Bad Gateway"
+  },
+  "lhb": {
+   "ok": true,
+   "stocks": 85,
+   "buy_seats": 425,
+   "sell_seats": 420
+  },
+  "pools": {
+   "ok": true,
+   "limit_up": 24,
+   "broken": 0,
+   "qdate": "20261225",
+   "source": "ths dataapi limit_up_pool"
+  }
+ }
+}
